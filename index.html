@@ -49,7 +49,9 @@ const BR=(()=>{
  const rng=s=>XLSX.utils.decode_range(s['!ref']);
  const assert=(b,m)=>{if(!b)throw Error(m)};
  const group=/^סה[״"׳']?כ אזור\s+/;
- const company='פתאל · כלל החברה', all='פתאל';
+ const company='רשת פתאל', all=company;
+ const isCompanyRow=name=>name===company||name==='פתאל · כלל החברה';
+ const isCompanyBand=name=>name===all||name==='פתאל';
  function value(x,kind=''){
   if(x?.f)throw Error('Unexpected formula in source report. Export a values-only report from Survey Analytics Studio.');
   let v=x?.v; if(v===''||v===undefined||v===null)v=null;
@@ -71,13 +73,13 @@ const BR=(()=>{
   const sheets=IDS.map(id=>{const n=wb.SheetNames.filter(x=>x.startsWith(id+' '));assert(n.length===1,'Missing or ambiguous report tab '+id+'. Load the consolidated 10-report workbook.');return wb.Sheets[n[0]]});
   const s=sheets[0],r2=sheets[1],r3=sheets[2];
   assert(str(s,0,0)==='אזור'&&str(s,0,1)==='מלון / יחידה','Table 1 layout is not recognized.');
-  assert(str(r2,4,0)==='שאלה / פרק'&&str(r2,4,1)===all,'Table 2 layout is not recognized.');
+  assert(str(r2,4,0)==='שאלה / פרק'&&isCompanyBand(str(r2,4,1)),'Table 2 layout is not recognized.');
   let txt=str(r2,1,0),ym=txt.match(/(\d{4})\s+לעומת\s+(\d{4})/);assert(ym,'Cannot read the survey years from Table 2.');const [newYear,oldYear]=ym.slice(1);
   const mn=txt.match(/סף N לתצוגה:\s*(\d+)/);const threshold=mn?+mn[1]:null;
   const branches=[],regions=new Map(),byName=new Map();let comp=null;
   for(let r=2;r<=rng(s).e.r;r++){
    let reg=str(s,r,0),name=str(s,r,1);
-   if(name===company){if(comp===null)comp=r;continue;}
+   if(isCompanyRow(name)){if(comp===null)comp=r;continue;}
    if(reg&&group.test(name)){assert(!regions.has(reg),'Duplicate region aggregate: '+reg);regions.set(reg,r);continue;}
    if(!reg||!name)continue;
    assert(!byName.has(name),'Duplicate branch name: '+name+'. This format requires unique standard names.');
@@ -93,7 +95,7 @@ const BR=(()=>{
   };
   const summary=parseBands(s,0,2,5);assert(summary.bands.length>0,'Missing summary measures.');
   const regBands=parseBands(r2,4,1,5);
-  const regMap=new Map(regBands.bands.map(x=>[x.label,x.c]));
+  const regMap=new Map(regBands.bands.map((x,i)=>[i===0&&isCompanyBand(x.label)?all:x.label,x.c]));
   assert(regMap.has(all),'Company benchmark missing in Table 2');
   for(const reg of regions.keys())assert(regMap.has(reg),'Missing question benchmark: '+reg);
   const qRows=[];for(let r=6;r<=rng(r2).e.r;r++){if(str(r2,r,0))qRows.push(r);else break;}
@@ -106,7 +108,7 @@ const BR=(()=>{
   const headerRows=[];for(let r=0;r<=rng(r3).e.r;r++)if(str(r3,r,0)==='שאלה / פרק')headerRows.push(r);
   for(const h of headerRows){
    const reg=str(r3,h-1,0);assert(regions.has(reg),'Unknown region block in Table 3: '+reg);
-   const parsed=parseBands(r3,h,1,5);assert(parsed.bands[0]?.label===all&&parsed.bands[1]?.label===reg,'Unexpected Table 3 benchmark columns.');
+   const parsed=parseBands(r3,h,1,5);assert(isCompanyBand(parsed.bands[0]?.label)&&parsed.bands[1]?.label===reg,'Unexpected Table 3 benchmark columns.');
    const rows=qRows.map((q,i)=>{const row=h+2+i;assert(str(r3,row,0)===str(r2,q,0),'Question labels do not align in Table 2 and 3.');return row;});
    for(const x of parsed.bands.slice(2)){
     const parts=x.label.split(/\r?\n/),name=norm(parts[0]),b=byName.get(name);assert(b&&b.region===reg&&!b.detail,'Unrecognized or duplicate hotel column: '+name);
@@ -123,7 +125,7 @@ const BR=(()=>{
     if(!rows.has(name))rows.set(name,[]);rows.get(name).push(r);
    }return {sh,data,rows};
   });
-  const regionNote=Array.from({length:rng(s).e.r+1},(_,r)=>str(s,r,0)).find(v=>v.startsWith('הפער לסקר הקודם חושב על מלונות')||v.startsWith('מלון משויך לתצוגה לפי אזור'))||'';
+  const regionNote=Array.from({length:rng(s).e.r+1},(_,r)=>str(s,r,0)).find(v=>v.includes('הפער חושב על אותם מלונות בשתי השנים לפי השיוך הנוכחי')||v.startsWith('הפער לסקר הקודם חושב על מלונות')||v.startsWith('מלון משויך לתצוגה לפי אזור'))||'';
   return {s,r2,r3,summary,regBands,regMap,regions,branches,byName,comp,qRows,qMap,qStat,segment,newYear,oldYear,threshold,regionNote};
  }
  function model(d,b,includeManagers=true){
@@ -136,7 +138,7 @@ const BR=(()=>{
   const target=[{label:b.name,kind:'branch',sumRow:b.row,qcol:b.detail.col,region:b.region}];
   const benchmarks=[{label:b.region+(different||newOnly?' (אזור '+d.newYear+')':' (אזור)'),kind:'region',sumRow:d.regions.get(b.region),qcol:d.regMap.get(b.region),region:b.region}];
   if(different)benchmarks.push({label:b.oldRegion+' (אזור '+d.oldYear+')',kind:'region',sumRow:d.regions.get(b.oldRegion),qcol:d.regMap.get(b.oldRegion),region:b.oldRegion});
-  benchmarks.push({label:'פתאל — כלל החברה',kind:'company',sumRow:d.comp,qcol:d.regMap.get(all)});
+  benchmarks.push({label:company,kind:'company',sumRow:d.comp,qcol:d.regMap.get(all)});
   function makeSheet(i,headers,stats,groups,rows,meta='',widths=null){
    const w=groups.length*stats.length+headers.length, merges=[],m={id:IDS[i],short:SHORT[i],name:(IDS[i]+' '+TITLES[i]).slice(0,31),title:TITLES[i],rows:[],heights:[],width:w,widths:widths||[55,...Array(w-1).fill(12)],merges,freeze:6,left:headers.length,bodyStart:6};
    const full=(v,k,h)=>{const r=m.rows.length;m.rows.push([t(v,k)]);m.heights.push(h);if(w>1)merges.push({s:{r,c:0},e:{r,c:w-1}});};
@@ -157,7 +159,7 @@ const BR=(()=>{
   function regionLabel(g){return str(d.s,g.sumRow,1)+(different||newOnly?' ('+(g.region===b.region?d.newYear:d.oldYear)+')':'');}
   function rowLabel(g,label){return t(label,g.kind==='company'?'companyLabel':g.kind==='region'?'regionLabel':'label');}
   const sumRows=groupList.map(g=>[
-   rowLabel(g,g.region||null),rowLabel(g,g.kind==='branch'?b.name:g.kind==='region'?regionLabel(g):str(d.s,g.sumRow,1)),
+   rowLabel(g,g.region||null),rowLabel(g,g.kind==='branch'?b.name:g.kind==='region'?regionLabel(g):company),
    ...d.summary.bands.flatMap(x=>d.summary.offsets.map(k=>at(d.s,g.sumRow,x.c+k,g.kind)))]);
   const models=[makeSheet(0,['אזור','מלון / יחידה'],d.summary.stat,sumGroups,sumRows,cmpNote,[24,37,...Array(sumGroups.length*d.summary.stat.length).fill(12)])];
   // Table 2 is intentionally not exported: Table 3 includes precisely those benchmark columns.
@@ -186,7 +188,7 @@ const BR=(()=>{
      if(g.kind==='branch'){const qr=b.detail.rows[d.qRows.indexOf(q)];return at(d.r3,qr,b.detail.col+off,styleKind);}
      return at(d.r2,q,g.qcol+off,styleKind);
     }));
-    out.push([t(g.kind==='branch'?b.name:g.region||'פתאל',labelKind),t(label,labelKind),...values]);
+    out.push([t(g.kind==='branch'?b.name:g.region||company,labelKind),t(label,labelKind),...values]);
    }
    const meta='שורות ההשוואה הן מדדי כלל המשיבים במלון, באזור וברשת (לפי המדד), ולא מדדי פילוח לפי ותק, מחלקה או מנהל. '+(different?'לכל אזור מוצגות שתי השנים בנפרד. ':'')+(missing.length?'אין מדד מצרפי תואם במקור עבור '+missing.join(', ')+'; תאי ההשוואה שלו נשארו ריקים.':'');
    const m=makeSheet(i,['מלון / יחידה',str(sh,4,1)],data.stat,gs,out,meta,[30,40,...Array(gs.length*data.stat.length).fill(12)]);
